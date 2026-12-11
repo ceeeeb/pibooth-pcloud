@@ -11,8 +11,8 @@ publique sur l'écran d'attente.
 
 Fonctionnalités :
 
-- Authentification par email + mot de passe (digest par appel, aucun OAuth à
-  créer côté pCloud).
+- Authentification par email + mot de passe (jeton de session gardé en mémoire,
+  renouvelé automatiquement, aucun OAuth à créer côté pCloud).
 - Upload d'un album par événement (``folder_path/album_name``) et lien public
   généré sur ce sous-dossier.
 - Synchronisation de rattrapage : au démarrage et après chaque photo, les
@@ -95,7 +95,8 @@ Fonctionnement
 
 Au démarrage de pibooth :
 
-- Authentification par digest, création du dossier parent et de l'album.
+- Connexion à pCloud (jeton de session), création du dossier parent et de
+  l'album.
 - Récupération du lien public de l'album, génération du QR code.
 - Première passe de synchronisation : les photos locales absentes de pCloud
   sont envoyées.
