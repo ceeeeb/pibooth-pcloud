@@ -13,7 +13,7 @@ import pygame
 import pibooth
 from pibooth.utils import LOGGER
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 SECTION = "PCLOUD"
 
