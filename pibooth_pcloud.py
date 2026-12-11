@@ -3,7 +3,6 @@
 """Pibooth plugin for pCloud upload."""
 
 import glob
-import hashlib
 import os
 import threading
 
@@ -14,7 +13,7 @@ import pygame
 import pibooth
 from pibooth.utils import LOGGER
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 SECTION = "PCLOUD"
 
@@ -218,15 +217,16 @@ def state_processing_exit(app, cfg):
 
 class PCloudUpload:
 
-    DIGEST_TTL = 60  # seconds — pCloud digests are short-lived, refresh often
+    # Result codes meaning the session token is missing, invalid or expired
+    INVALID_AUTH_RESULTS = {1000, 2000, 2094, 2095}
 
     def __init__(self, email, password, api_host):
         self.email = email
         self.password = password
         self.api_host = api_host
         self.upload_lock = threading.Lock()
-        self._digest_lock = threading.Lock()
-        self._username_sha1 = hashlib.sha1(email.lower().encode()).hexdigest()
+        self._auth_lock = threading.Lock()
+        self._auth_token = None
         self.gallery_link = ""
         self.folder_path = ""
         self.folder_id = 0
@@ -236,34 +236,46 @@ class PCloudUpload:
         self.qr_margin = 10
         self.local_rep = ""
 
-    def _fresh_auth_params(self):
-        """Fetch a new digest and compute the password digest for a single call."""
-        with self._digest_lock:
-            resp = requests.get(_api_url(self.api_host, "getdigest"), timeout=30)
-            resp.raise_for_status()
-            data = resp.json()
-            if data.get("result") != 0:
-                raise RuntimeError(f"getdigest failed: {data.get('error')}")
-            digest = data["digest"]
-        password_digest = hashlib.sha1(
-            (self.password + self._username_sha1 + digest).encode()
-        ).hexdigest()
-        return {"username": self.email, "digest": digest,
-                "passworddigest": password_digest}
+    def _login(self):
+        """Open a pCloud session and return its auth token.
+
+        pCloud no longer accepts the per-call password digest, so the plugin
+        logs in once and reuses the session token until pCloud rejects it.
+        """
+        resp = requests.post(_api_url(self.api_host, "login"), timeout=30, data={
+            "username": self.email, "password": self.password,
+            "getauth": 1, "logout": 1})
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("result") != 0:
+            raise RuntimeError(f"login failed ({data.get('result')}): {data.get('error')}")
+        return data["auth"]
+
+    def _session_token(self, renew=False):
+        with self._auth_lock:
+            if renew or not self._auth_token:
+                self._auth_token = self._login()
+            return self._auth_token
+
+    def _request(self, method, params, files, timeout, renew_session):
+        url = _api_url(self.api_host, method)
+        params = dict(params, auth=self._session_token(renew_session))
+        if files:
+            for _name, fileobj in files.values():
+                fileobj.seek(0)
+            resp = requests.post(url, data=params, files=files, timeout=timeout)
+        else:
+            resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
 
     def _call(self, method, params=None, files=None, timeout=30):
-        """Call a pCloud API method authenticated with a fresh digest."""
-        url = _api_url(self.api_host, method)
-        params = dict(params or {})
-
+        """Call a pCloud API method, logging in again once if the session expired."""
+        params = params or {}
         try:
-            params.update(self._fresh_auth_params())
-            if files:
-                resp = requests.post(url, data=params, files=files, timeout=timeout)
-            else:
-                resp = requests.get(url, params=params, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._request(method, params, files, timeout, renew_session=False)
+            if data.get("result") in self.INVALID_AUTH_RESULTS:
+                data = self._request(method, params, files, timeout, renew_session=True)
             if data.get("result") != 0:
                 LOGGER.error("pCloud API error %s: %s",
                              data.get("result"), data.get("error", "unknown"))
