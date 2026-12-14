@@ -13,7 +13,7 @@ import pygame
 import pibooth
 from pibooth.utils import LOGGER
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 
 SECTION = "PCLOUD"
 
@@ -258,14 +258,13 @@ class PCloudUpload:
             return self._auth_token
 
     def _request(self, method, params, files, timeout, renew_session):
+        # Always in the body: in the query string the session token would be
+        # written to the logs (urllib3 logs each URL), and in error messages.
         url = _api_url(self.api_host, method)
         params = dict(params, auth=self._session_token(renew_session))
-        if files:
-            for _name, fileobj in files.values():
-                fileobj.seek(0)
-            resp = requests.post(url, data=params, files=files, timeout=timeout)
-        else:
-            resp = requests.get(url, params=params, timeout=timeout)
+        for _name, fileobj in (files or {}).values():
+            fileobj.seek(0)
+        resp = requests.post(url, data=params, files=files, timeout=timeout)
         resp.raise_for_status()
         return resp.json()
 

@@ -24,36 +24,66 @@ def client():
     return plugin.PCloudUpload("booth@example.com", "secret", "https://eapi.pcloud.com")
 
 
+class FakeApi(object):
+
+    """requests.post answering the login and the API calls in turn, and
+    keeping the API calls (url, data)."""
+
+    def __init__(self, logins, answers):
+        self.logins = list(logins)
+        self.answers = list(answers)
+        self.calls = []
+
+    def __call__(self, url, data=None, files=None, timeout=None):
+        if url.endswith("/login"):
+            return self.logins.pop(0)
+        self.calls.append((url, data))
+        return self.answers.pop(0)
+
+    def tokens(self):
+        return [data["auth"] for _url, data in self.calls]
+
+
 def test_logs_in_once_and_reuses_the_token():
-    with mock.patch.object(plugin.requests, "post", return_value=LOGIN_OK) as post, \
-            mock.patch.object(plugin.requests, "get", return_value=OK) as get:
+    api = FakeApi([LOGIN_OK], [OK, OK])
+    with mock.patch.object(plugin.requests, "post", side_effect=api):
         pcloud = client()
         assert pcloud._call("userinfo")
         assert pcloud._call("userinfo")
-    assert post.call_count == 1
-    assert [c.kwargs["params"]["auth"] for c in get.call_args_list] == ["token-1", "token-1"]
+    assert api.tokens() == ["token-1", "token-1"]
 
 
 def test_logs_in_again_once_when_the_token_expired():
-    with mock.patch.object(plugin.requests, "post", side_effect=[LOGIN_OK, LOGIN_RENEWED]), \
-            mock.patch.object(plugin.requests, "get", side_effect=[EXPIRED, OK]) as get:
+    api = FakeApi([LOGIN_OK, LOGIN_RENEWED], [EXPIRED, OK])
+    with mock.patch.object(plugin.requests, "post", side_effect=api):
         assert client()._call("userinfo")
-    assert [c.kwargs["params"]["auth"] for c in get.call_args_list] == ["token-1", "token-2"]
+    assert api.tokens() == ["token-1", "token-2"]
 
 
 def test_gives_up_when_the_renewed_token_is_refused_too():
-    with mock.patch.object(plugin.requests, "post", side_effect=[LOGIN_OK, LOGIN_RENEWED]), \
-            mock.patch.object(plugin.requests, "get", side_effect=[EXPIRED, EXPIRED]) as get:
+    api = FakeApi([LOGIN_OK, LOGIN_RENEWED], [EXPIRED, EXPIRED])
+    with mock.patch.object(plugin.requests, "post", side_effect=api):
         assert client()._call("userinfo") is None
-    assert get.call_count == 2
+    assert len(api.calls) == 2
 
 
 def test_a_refused_login_is_a_failure_not_an_empty_result():
-    refused = response(result=2000, error="Log in failed.")
-    with mock.patch.object(plugin.requests, "post", return_value=refused), \
-            mock.patch.object(plugin.requests, "get") as get:
+    api = FakeApi([response(result=2000, error="Log in failed.")], [])
+    with mock.patch.object(plugin.requests, "post", side_effect=api):
         assert client()._call("userinfo") is None
+    assert api.calls == []
+
+
+def test_session_token_never_in_the_url():
+    """urllib3 logs every URL: a token there would end up in the logs."""
+    api = FakeApi([LOGIN_OK], [OK])
+    with mock.patch.object(plugin.requests, "post", side_effect=api), \
+            mock.patch.object(plugin.requests, "get") as get:
+        assert client()._call("listfolder", {"folderid": 42})
     get.assert_not_called()
+    url, data = api.calls[0]
+    assert "token-1" not in url
+    assert data == {"folderid": 42, "auth": "token-1"}
 
 
 def test_upload_retry_sends_the_whole_file_again():
